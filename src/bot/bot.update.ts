@@ -41,6 +41,7 @@ export class BotUpdate {
     @On('text')
     async onText(ctx: Context) {
         await ctx.reply('Recibí tu mensaje, pero recuerda que funciono mejor con tu ubicación.');
+        console.log(ctx.message);
     }
 
 }
