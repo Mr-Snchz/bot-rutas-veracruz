@@ -1,12 +1,22 @@
 import { on } from 'events';
 import { Update, Start, Help, On, Hears, Ctx} from 'nestjs-telegraf';
+import { start } from 'repl';
 import {Context} from 'telegraf';
+
 
 @Update()
 export class BotUpdate {
   @Start()
   async startCommand(ctx: Context) {
-    await ctx.reply('¡Hola! Soy tu bot de rutas en Veracruz.');
+    await ctx.reply('¡Hola! Soy tu bot de rutas en Veracruz.', {
+      reply_markup: {
+    keyboard: [
+      [{ text: 'Enviar ubicación', request_location: true }],
+      [{ text: 'Lugares Tuisiticos'} , { text: 'Rutas de camiones'}],
+    ],
+    resize_keyboard: true,
+  },
+    });
   }
   
   @Help()
