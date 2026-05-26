@@ -1,57 +1,90 @@
-import { on } from 'events';
-import { Update, Start, Help, On, Hears, Ctx} from 'nestjs-telegraf';
-import { start } from 'repl';
-import {Context} from 'telegraf';
-
+import { Update, Start, Help, On, Hears, Ctx, InjectBot } from 'nestjs-telegraf';
+import { Context, Telegraf } from 'telegraf';
+import { Inject, forwardRef } from '@nestjs/common';
+import { OrchestratorService } from 'src/domain/services/orchestrator.services';
+import { IMessenger } from 'src/domain/interfaces/messenger.interface';
 
 @Update()
-export class BotUpdate {
+export class TelegramAdapter implements IMessenger {
+  constructor(
+    @InjectBot() private readonly bot: Telegraf<Context>,
+    @Inject(forwardRef(() => OrchestratorService)) private readonly orchestratorService: OrchestratorService,
+  ) {}
+
   @Start()
-  async startCommand(ctx: Context) {
-    await ctx.reply('¡Hola! Soy tu bot de rutas en Veracruz.', {
+  async startCommand(@Ctx() ctx: Context) {
+    await ctx.reply('¡Hola! Soy tu bot de rutas en Veracruz-Boca del Río. 🚌', {
       reply_markup: {
-    keyboard: [
-      [{ text: 'Enviar ubicación', request_location: true }],
-      [{ text: 'Lugares Tuisiticos'} , { text: 'Rutas de camiones'}],
-    ],
-    resize_keyboard: true,
-  },
+        keyboard: [
+          [{ text: '📍 Enviar mi ubicación actual', request_location: true }],
+          [{ text: '⭐ Lugares Turísticos' }, { text: '🚏 Rutas de camiones' }],
+        ],
+        resize_keyboard: true,
+      },
     });
   }
-  
+
   @Help()
-  async helpCommand(ctx: Context) {
-    await ctx.reply('Mándame tu ubicación y te diré qué camión pasa cerca.');
+  async helpCommand(@Ctx() ctx: Context) {
+    await ctx.reply(
+      'Mándame tu ubicación con el botón de abajo y te diré qué camiones pasan cerca.\n\n' +
+      'También puedes escribir el nombre de un lugar y te digo cómo llegar desde donde estás.',
+    );
   }
 
   @Hears(['creador', 'Creador', 'dueño', 'Dueño', 'quien te creo'])
-    async onCreator(ctx: Context) {
-        await ctx.reply('Fui creado por Luis Mario Sánchez, un desarrollador de software apasionado por la tecnología y el desarrollo de bots. ¡Espero poder ayudarte con tus rutas en Veracruz!');
+  async onCreator(@Ctx() ctx: Context) {
+    await ctx.reply('Fui creado por Luis Mario Sánchez para mi anteproyecto de residencias. ¡Espero poder ayudarte con tus rutas en Veracruz!');
+  }
+
+  @Hears(['Hola', 'hola', 'Hey', 'hey', 'que onda', 'Qué onda'])
+  async onSaludo(@Ctx() ctx: Context) {
+    await ctx.reply('¡Hola! Puedes enviarme tu ubicación con el botón de abajo o escribir el nombre del lugar al que quieres ir. 😊');
+  }
+
+  @On('location')
+  async onLocation(@Ctx() ctx: Context) {
+    const message = ctx.message as any;
+
+    if (!ctx.chat) {
+      await ctx.reply('Ocurrió un error interno al obtener el identificador del chat.');
+      return;
     }
 
-  @Hears(['Hola', 'hola', 'Hey', 'hey', 'que onda', '?'])
-    async onSaludo(ctx: Context) {
-        await ctx.reply('Hola , dime lo que necesitas, usa /help para mandarme tu');
+    const chatId = ctx.chat.id.toString();
+
+    if (message?.location) {
+      const { latitude, longitude } = message.location;
+      await ctx.reply('Recibí tu ubicación. Buscando paradas y rutas cercanas en Veracruz... 🔍');
+      await this.orchestratorService.handleUserLocation(chatId, longitude, latitude);
+    } else {
+      await ctx.reply('No pude obtener tu ubicación. Intenta usar el botón oficial de "Enviar ubicación".');
+    }
+  }
+
+  @On('text')
+  async onText(@Ctx() ctx: Context) {
+    const message = ctx.message as any;
+    const textoUsuario: string = message.text;
+
+    if (textoUsuario === '⭐ Lugares Turísticos') {
+      await ctx.reply('Pronto podré mostrarte los lugares más visitados como Plaza Américas, El Malecón o el Acuario. Por ahora escribe el nombre del lugar para que te guíe.');
+      return;
     }
 
-    @On('location')
-    async onLocation(@Ctx() ctx: Context) {
-      const message = ctx.message;
-      if ( message && 'location' in message) {
-        const { latitude, longitude } = message.location;
-        console.log(`Ubicación recibida: latitud ${latitude}, longitud ${longitude}`);
-        await ctx.reply(`He recibido tu ubicaciòn, buscando los caminios mas cercanos a ti... en las coordenadas : ${latitude}, ${longitude}`);
-    
-      } else {
-        await ctx.reply('No pude obtener tu ubicación. Por favor, envíame tu ubicación para que pueda ayudarte a encontrar los camiones cercanos.');
-      }
-
-        }
-
-    @On('text')
-    async onText(ctx: Context) {
-        await ctx.reply('Recibí tu mensaje, pero recuerda que funciono mejor con tu ubicación.');
-        console.log(ctx.message);
+    if (textoUsuario === '🚏 Rutas de camiones') {
+      await ctx.reply('Actualmente tengo mapeada la ruta de "Vía Muerta" (Ida y Vuelta). Más rutas próximamente.');
+      return;
     }
 
+    if (!ctx.chat) return;
+
+    // Cualquier otro texto se trata como búsqueda de destino
+    await ctx.reply(`Buscando cómo llegar a "${textoUsuario}"... 🗺️`);
+    await this.orchestratorService.handleRouteSearch(ctx.chat.id.toString(), textoUsuario);
+  }
+
+  async sendMessage(chatId: string, text: string): Promise<void> {
+    await this.bot.telegram.sendMessage(chatId, text, { parse_mode: 'Markdown' });
+  }
 }
