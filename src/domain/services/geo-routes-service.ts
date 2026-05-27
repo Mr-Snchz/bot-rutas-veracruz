@@ -144,6 +144,20 @@ export class GeoRoutesService {
     );
   }
 
+  // Rutas (autobuses) que pasan por una parada específica
+  async findRoutesForStop(paradaId: number): Promise<Ruta[]> {
+    return this.entityManager.query(
+      `SELECT DISTINCT a.id, a.nombre_linea, t.sentido, a.color_camion, a.descripcion_visual
+       FROM trayecto_paradas tp
+       JOIN trayectos t ON t.id = tp.trayecto_id
+       JOIN autobuses a ON a.id = t.autobus_id
+       WHERE tp.parada_id = $1
+         AND a.activo = TRUE
+       ORDER BY a.nombre_linea ASC, t.sentido ASC`,
+      [paradaId],
+    );
+  }
+
   // Todos los lugares famosos ordenados por categoría y nombre (para el menú interactivo)
   async findAllFamousPlaces(): Promise<LugarFamoso[]> {
     return this.entityManager.query(

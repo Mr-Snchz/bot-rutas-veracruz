@@ -197,6 +197,15 @@ export class OrchestratorService {
       }
     }
 
+    // Rutas que pasan por la parada principal
+    const rutasEnParada = await this.geoRoutesService.findRoutesForStop(paradaPrincipal.id);
+    if (rutasEnParada.length > 0) {
+      respuesta += `\n🗺️ *Rutas que pasan por esta parada:*\n`;
+      for (const ruta of rutasEnParada) {
+        respuesta += `   • *${ruta.nombre_linea}* (${ruta.sentido}) — ${ruta.color_camion}\n`;
+      }
+    }
+
     await this.messenger.sendMessage(chatId, respuesta);
   }
 
