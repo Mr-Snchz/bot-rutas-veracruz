@@ -32,6 +32,21 @@ export interface LugarFamoso {
   lat: number;
 }
 
+export interface Autobus {
+  id: number;
+  nombre_linea: string;
+  color_camion: string;
+  descripcion_visual: string;
+}
+
+export interface ParadaConSentido {
+  id: number;
+  nombre: string;
+  referencia: string | null;
+  sentido: string;
+  distancia_metros: number;
+}
+
 @Injectable()
 export class GeoRoutesService {
   constructor(
@@ -81,6 +96,76 @@ export class GeoRoutesService {
          AND ST_DWithin(c.ubicacion, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)`,
       [paradaLng, paradaLat, radio],
     );
+  }
+
+  // Todos los camiones activos (para el menú interactivo)
+  async findAllBuses(): Promise<Autobus[]> {
+    return this.entityManager.query(
+      `SELECT id, nombre_linea, color_camion, descripcion_visual
+       FROM autobuses
+       WHERE activo = TRUE
+       ORDER BY nombre_linea ASC`,
+    );
+  }
+
+  // Camión por ID (para recuperar nombre al procesar callback)
+  async findBusById(id: number): Promise<Autobus | null> {
+    const results: any[] = await this.entityManager.query(
+      `SELECT id, nombre_linea, color_camion, descripcion_visual
+       FROM autobuses
+       WHERE id = $1`,
+      [id],
+    );
+    return results[0] ?? null;
+  }
+
+  // Paradas cercanas al usuario en el camión seleccionado que también pasan cerca del destino
+  async findStopsForBus(
+    origLng: number,
+    origLat: number,
+    destLng: number,
+    destLat: number,
+    busId: number,
+    radio = 300,
+  ): Promise<ParadaConSentido[]> {
+    return this.entityManager.query(
+      `SELECT DISTINCT p.id, p.nombre, p.referencia, t.sentido,
+              ST_Distance(p.ubicacion, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distancia_metros
+       FROM trayectos t
+       JOIN trayecto_paradas tp ON tp.trayecto_id = t.id
+       JOIN paradas p ON p.id = tp.parada_id
+       WHERE t.autobus_id = $5
+         AND ST_DWithin(t.trazo, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $6)
+         AND ST_DWithin(t.trazo, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, $6)
+         AND ST_DWithin(p.ubicacion, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 500)
+       ORDER BY distancia_metros ASC
+       LIMIT 5`,
+      [origLng, origLat, destLng, destLat, busId, radio],
+    );
+  }
+
+  // Todos los lugares famosos ordenados por categoría y nombre (para el menú interactivo)
+  async findAllFamousPlaces(): Promise<LugarFamoso[]> {
+    return this.entityManager.query(
+      `SELECT id, nombre, categoria,
+              ST_X(ubicacion::geometry) AS lng,
+              ST_Y(ubicacion::geometry) AS lat
+       FROM lugares_famosos
+       ORDER BY categoria ASC, nombre ASC`,
+    );
+  }
+
+  // Lugar famoso por ID (cuando el usuario toca un botón del menú)
+  async findPlaceById(id: number): Promise<LugarFamoso | null> {
+    const results: any[] = await this.entityManager.query(
+      `SELECT id, nombre, categoria,
+              ST_X(ubicacion::geometry) AS lng,
+              ST_Y(ubicacion::geometry) AS lat
+       FROM lugares_famosos
+       WHERE id = $1`,
+      [id],
+    );
+    return results[0] ?? null;
   }
 
   // Búsqueda de lugar famoso por nombre parcial (para el flujo de destino por texto)

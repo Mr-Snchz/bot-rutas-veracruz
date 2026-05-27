@@ -1,11 +1,11 @@
 import { Injectable, Inject } from '@nestjs/common';
 import type { IMessenger } from 'src/domain/interfaces/messenger.interface';
-import { GeoRoutesService } from './geo-routes-service';
+import { GeoRoutesService, LugarFamoso, Parada, Autobus } from './geo-routes-service';
 
 @Injectable()
 export class OrchestratorService {
-  // Estado en memoria: última ubicación conocida por usuario
   private readonly userLocations = new Map<string, { lng: number; lat: number }>();
+  private readonly pendingBusSelection = new Map<string, { busId: number; busName: string }>();
 
   constructor(
     @Inject('IMessenger') private readonly messenger: IMessenger,
@@ -15,17 +15,38 @@ export class OrchestratorService {
   async handleUserLocation(chatId: string, lng: number, lat: number) {
     this.userLocations.set(chatId, { lng, lat });
 
-    const paradas = await this.geoRoutesService.findNearbyStops(lng, lat, 300);
-
-    if (!paradas || paradas.length === 0) {
+    // Si el usuario estaba en el flujo de selección de camión, pedirle el destino
+    const pendingBus = this.pendingBusSelection.get(chatId);
+    if (pendingBus) {
       await this.messenger.sendMessage(
         chatId,
-        'No encontré paradas de camión a menos de 300 metros de tu ubicación. 🚌\n_Intenta en una calle principal o avenida cercana._',
+        `📍 Ubicación guardada. Ahora dime: ¿a dónde quieres ir en el camión *${pendingBus.busName}*?\n_Escribe el nombre del lugar._`,
       );
       return;
     }
 
-    let respuesta = `📌 *Paradas cercanas en Veracruz:*\n\n`;
+    // Flujo normal: buscar paradas cercanas
+    const radios = [300, 500, 700];
+    let paradas: Parada[] = [];
+    let radioUsado = 300;
+
+    for (const radio of radios) {
+      paradas = await this.geoRoutesService.findNearbyStops(lng, lat, radio);
+      if (paradas.length > 0) {
+        radioUsado = radio;
+        break;
+      }
+    }
+
+    if (paradas.length === 0) {
+      await this.messenger.sendMessage(
+        chatId,
+        'No encontré paradas de camión a menos de 700 metros de tu ubicación. 🚌\n_Intenta moverte a una calle principal o avenida cercana._',
+      );
+      return;
+    }
+
+    let respuesta = `📌 *Paradas cercanas en Veracruz* (radio: ${radioUsado}m):\n\n`;
     for (const parada of paradas) {
       const distancia = Math.round(parada.distancia_metros);
       respuesta += `⚫ *${parada.nombre}* (a ${distancia}m)\n`;
@@ -35,23 +56,53 @@ export class OrchestratorService {
 
     await this.messenger.sendMessage(chatId, respuesta);
 
-    // Publicidad geosensible basada en la parada más cercana
-    const paradaMasCercana = paradas[0];
-    // Usamos las coordenadas del usuario como proxy de la parada (está dentro del mismo radio)
     const anuncios = await this.geoRoutesService.findNearbyAds(lng, lat, 300);
     if (anuncios.length > 0) {
       const anuncio = anuncios[0];
-      const mensajeAd = `📢 *${anuncio.titulo_promocion}*\n${anuncio.mensaje_publicitario}`;
-      await this.messenger.sendMessage(chatId, mensajeAd);
+      await this.messenger.sendMessage(chatId, `📢 *${anuncio.titulo_promocion}*\n${anuncio.mensaje_publicitario}`);
     }
-
-    // Suprimir unused variable warning del linter
-    void paradaMasCercana;
   }
 
-  async handleRouteSearch(chatId: string, destNombre: string) {
-    const origen = this.userLocations.get(chatId);
+  // Lista de camiones para el menú interactivo
+  async getBuses(): Promise<Autobus[]> {
+    return this.geoRoutesService.findAllBuses();
+  }
 
+  // Usuario tocó un camión en el menú
+  async handleBusSelection(chatId: string, busId: number) {
+    const bus = await this.geoRoutesService.findBusById(busId);
+    if (!bus) {
+      await this.messenger.sendMessage(chatId, 'No encontré ese camión. Intenta de nuevo.');
+      return;
+    }
+
+    this.pendingBusSelection.set(chatId, { busId, busName: bus.nombre_linea });
+
+    const origen = this.userLocations.get(chatId);
+    if (!origen) {
+      await this.messenger.sendMessage(
+        chatId,
+        `Seleccionaste el camión *${bus.nombre_linea}*. 🚌\n\n` +
+        `Para encontrar la parada más cercana necesito dos cosas:\n` +
+        `1️⃣ Tu ubicación — usa el botón de abajo\n` +
+        `2️⃣ El lugar al que quieres ir — escríbelo aquí`,
+      );
+    } else {
+      await this.messenger.sendMessage(
+        chatId,
+        `Seleccionaste el camión *${bus.nombre_linea}*. 🚌\n\n¿A dónde quieres ir? Escribe el nombre del lugar.`,
+      );
+    }
+  }
+
+  // Lista de lugares turísticos para el menú interactivo
+  async getTouristPlaces(): Promise<LugarFamoso[]> {
+    return this.geoRoutesService.findAllFamousPlaces();
+  }
+
+  // Usuario tocó un lugar en el menú de lugares turísticos
+  async handlePlaceSelection(chatId: string, placeId: number) {
+    const origen = this.userLocations.get(chatId);
     if (!origen) {
       await this.messenger.sendMessage(
         chatId,
@@ -60,16 +111,97 @@ export class OrchestratorService {
       return;
     }
 
-    const lugar = await this.geoRoutesService.findFamousPlace(destNombre);
-
+    const lugar = await this.geoRoutesService.findPlaceById(placeId);
     if (!lugar) {
+      await this.messenger.sendMessage(chatId, 'No encontré ese lugar en la base de datos. Intenta de nuevo.');
+      return;
+    }
+
+    await this.sendRouteResult(chatId, origen, lugar);
+  }
+
+  // Texto libre del usuario — puede ser destino para camión específico o búsqueda general
+  async handleRouteSearch(chatId: string, destNombre: string) {
+    const origen = this.userLocations.get(chatId);
+    if (!origen) {
       await this.messenger.sendMessage(
         chatId,
-        `No encontré *"${destNombre}"* en mi base de datos de lugares. 🔍\nIntenta con otro nombre, por ejemplo: _Acuario_, _Plaza Américas_, _Malecón_.`,
+        'Primero necesito saber dónde estás. 📍 Usa el botón de abajo para enviarme tu ubicación.',
       );
       return;
     }
 
+    const pendingBus = this.pendingBusSelection.get(chatId);
+    if (pendingBus) {
+      this.pendingBusSelection.delete(chatId);
+      await this.searchBusRoute(chatId, origen, pendingBus, destNombre);
+      return;
+    }
+
+    // Búsqueda general sin camión específico
+    const lugar = await this.geoRoutesService.findFamousPlace(destNombre);
+    if (!lugar) {
+      await this.messenger.sendMessage(
+        chatId,
+        `No encontré *"${destNombre}"* en mi base de datos. 🔍\nIntenta con otro nombre, por ejemplo: _Acuario_, _Plaza Américas_, _Malecón_.`,
+      );
+      return;
+    }
+
+    await this.sendRouteResult(chatId, origen, lugar);
+  }
+
+  // Busca la parada más cercana del camión seleccionado en dirección al destino
+  private async searchBusRoute(
+    chatId: string,
+    origen: { lng: number; lat: number },
+    bus: { busId: number; busName: string },
+    destNombre: string,
+  ) {
+    const lugar = await this.geoRoutesService.findFamousPlace(destNombre);
+    if (!lugar) {
+      await this.messenger.sendMessage(
+        chatId,
+        `No encontré *"${destNombre}"* en mi base de datos. 🔍\nIntenta con otro nombre, por ejemplo: _Acuario_, _Plaza Américas_, _Malecón_.`,
+      );
+      return;
+    }
+
+    const paradas = await this.geoRoutesService.findStopsForBus(
+      origen.lng,
+      origen.lat,
+      lugar.lng,
+      lugar.lat,
+      bus.busId,
+      300,
+    );
+
+    if (!paradas || paradas.length === 0) {
+      await this.messenger.sendMessage(
+        chatId,
+        `No encontré paradas del camión *${bus.busName}* cerca de ti que vayan hacia *${lugar.nombre}*. 😕\n_Intenta desde una avenida principal._`,
+      );
+      return;
+    }
+
+    const paradaPrincipal = paradas[0];
+    let respuesta = `🚌 *Camión ${bus.busName}* — Sentido: *${paradaPrincipal.sentido}*\n\n`;
+    respuesta += `📍 *Parada más cercana para abordar:*\n`;
+    respuesta += `⚫ *${paradaPrincipal.nombre}* (a ${Math.round(paradaPrincipal.distancia_metros)}m)\n`;
+    respuesta += `   _${paradaPrincipal.referencia ?? 'Sin referencia registrada.'}_\n`;
+
+    if (paradas.length > 1) {
+      respuesta += `\n*Otras paradas cercanas:*\n`;
+      for (const parada of paradas.slice(1)) {
+        respuesta += `⚫ *${parada.nombre}* (a ${Math.round(parada.distancia_metros)}m) — ${parada.sentido}\n`;
+      }
+    }
+
+    await this.messenger.sendMessage(chatId, respuesta);
+  }
+
+  // Lógica compartida de búsqueda y formateo de rutas generales
+  private async sendRouteResult(chatId: string, origen: { lng: number; lat: number }, lugar: LugarFamoso) {
     const rutas = await this.geoRoutesService.findRoutesFromTo(
       origen.lng,
       origen.lat,
@@ -81,7 +213,7 @@ export class OrchestratorService {
     if (!rutas || rutas.length === 0) {
       await this.messenger.sendMessage(
         chatId,
-        `No encontré rutas directas hacia *${lugar.nombre}* desde tu ubicación actual. 😕\n_Puede que necesites hacer transbordo o caminar a una avenida principal._`,
+        `No encontré rutas directas hacia *${lugar.nombre}* desde tu ubicación. 😕\n_Puede que necesites caminar a una avenida principal._`,
       );
       return;
     }
