@@ -12,6 +12,7 @@ import { GeoRoutesService } from './domain/services/geo-routes-service';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === 'production',
     }),
     TelegrafModule.forRootAsync({
       imports: [ConfigModule],
