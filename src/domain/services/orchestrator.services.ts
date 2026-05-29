@@ -4,7 +4,8 @@ import { GeoRoutesService, LugarFamoso, Parada, Autobus } from './geo-routes-ser
 
 @Injectable()
 export class OrchestratorService {
-  private readonly userLocations = new Map<string, { lng: number; lat: number }>();
+  private readonly LOCATION_TTL_MS = 4 * 60 * 1000; // 4 minutos por requerimiento legal
+  private readonly userLocations = new Map<string, { lng: number; lat: number; expiresAt: number }>();
   private readonly pendingBusSelection = new Map<string, { busId: number; busName: string }>();
 
   constructor(
@@ -12,8 +13,28 @@ export class OrchestratorService {
     private readonly geoRoutesService: GeoRoutesService,
   ) {}
 
+  // Guarda la ubicación con timestamp de expiración
+  private storeLocation(chatId: string, lng: number, lat: number) {
+    this.userLocations.set(chatId, {
+      lng,
+      lat,
+      expiresAt: Date.now() + this.LOCATION_TTL_MS,
+    });
+  }
+
+  // Retorna la ubicación si aún es válida, o la elimina si expiró
+  private getValidLocation(chatId: string): { lng: number; lat: number } | null {
+    const entry = this.userLocations.get(chatId);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      this.userLocations.delete(chatId);
+      return null;
+    }
+    return { lng: entry.lng, lat: entry.lat };
+  }
+
   async handleUserLocation(chatId: string, lng: number, lat: number) {
-    this.userLocations.set(chatId, { lng, lat });
+    this.storeLocation(chatId, lng, lat);
 
     // Si el usuario estaba en el flujo de selección de camión, pedirle el destino
     const pendingBus = this.pendingBusSelection.get(chatId);
@@ -63,12 +84,10 @@ export class OrchestratorService {
     }
   }
 
-  // Lista de camiones para el menú interactivo
   async getBuses(): Promise<Autobus[]> {
     return this.geoRoutesService.findAllBuses();
   }
 
-  // Usuario tocó un camión en el menú
   async handleBusSelection(chatId: string, busId: number) {
     const bus = await this.geoRoutesService.findBusById(busId);
     if (!bus) {
@@ -78,7 +97,7 @@ export class OrchestratorService {
 
     this.pendingBusSelection.set(chatId, { busId, busName: bus.nombre_linea });
 
-    const origen = this.userLocations.get(chatId);
+    const origen = this.getValidLocation(chatId);
     if (!origen) {
       await this.messenger.sendMessage(
         chatId,
@@ -95,18 +114,16 @@ export class OrchestratorService {
     }
   }
 
-  // Lista de lugares turísticos para el menú interactivo
   async getTouristPlaces(): Promise<LugarFamoso[]> {
     return this.geoRoutesService.findAllFamousPlaces();
   }
 
-  // Usuario tocó un lugar en el menú de lugares turísticos
   async handlePlaceSelection(chatId: string, placeId: number) {
-    const origen = this.userLocations.get(chatId);
+    const origen = this.getValidLocation(chatId);
     if (!origen) {
       await this.messenger.sendMessage(
         chatId,
-        'Primero necesito saber dónde estás. 📍 Usa el botón de abajo para enviarme tu ubicación.',
+        'Tu ubicación expiró o no la has enviado. 📍 Usa el botón de abajo para enviarla de nuevo.',
       );
       return;
     }
@@ -120,13 +137,12 @@ export class OrchestratorService {
     await this.sendRouteResult(chatId, origen, lugar);
   }
 
-  // Texto libre del usuario — puede ser destino para camión específico o búsqueda general
   async handleRouteSearch(chatId: string, destNombre: string) {
-    const origen = this.userLocations.get(chatId);
+    const origen = this.getValidLocation(chatId);
     if (!origen) {
       await this.messenger.sendMessage(
         chatId,
-        'Primero necesito saber dónde estás. 📍 Usa el botón de abajo para enviarme tu ubicación.',
+        'Tu ubicación expiró o no la has enviado. 📍 Usa el botón de abajo para enviarla de nuevo.',
       );
       return;
     }
@@ -138,7 +154,6 @@ export class OrchestratorService {
       return;
     }
 
-    // Búsqueda general sin camión específico
     const lugar = await this.geoRoutesService.findFamousPlace(destNombre);
     if (!lugar) {
       await this.messenger.sendMessage(
@@ -151,7 +166,6 @@ export class OrchestratorService {
     await this.sendRouteResult(chatId, origen, lugar);
   }
 
-  // Busca la parada más cercana del camión seleccionado en dirección al destino
   private async searchBusRoute(
     chatId: string,
     origen: { lng: number; lat: number },
@@ -168,12 +182,7 @@ export class OrchestratorService {
     }
 
     const paradas = await this.geoRoutesService.findStopsForBus(
-      origen.lng,
-      origen.lat,
-      lugar.lng,
-      lugar.lat,
-      bus.busId,
-      300,
+      origen.lng, origen.lat, lugar.lng, lugar.lat, bus.busId, 300,
     );
 
     if (!paradas || paradas.length === 0) {
@@ -185,6 +194,7 @@ export class OrchestratorService {
     }
 
     const paradaPrincipal = paradas[0];
+
     let respuesta = `🚌 *Camión ${bus.busName}* — Sentido: *${paradaPrincipal.sentido}*\n\n`;
     respuesta += `📍 *Parada más cercana para abordar:*\n`;
     respuesta += `⚫ *${paradaPrincipal.nombre}* (a ${Math.round(paradaPrincipal.distancia_metros)}m)\n`;
@@ -197,7 +207,6 @@ export class OrchestratorService {
       }
     }
 
-    // Rutas que pasan por la parada principal
     const rutasEnParada = await this.geoRoutesService.findRoutesForStop(paradaPrincipal.id);
     if (rutasEnParada.length > 0) {
       respuesta += `\n🗺️ *Rutas que pasan por esta parada:*\n`;
@@ -207,16 +216,14 @@ export class OrchestratorService {
     }
 
     await this.messenger.sendMessage(chatId, respuesta);
+
+    // Mapa interactivo con la ubicación exacta de la parada
+    await this.messenger.sendLocation(chatId, paradaPrincipal.lat, paradaPrincipal.lng);
   }
 
-  // Lógica compartida de búsqueda y formateo de rutas generales
   private async sendRouteResult(chatId: string, origen: { lng: number; lat: number }, lugar: LugarFamoso) {
     const rutas = await this.geoRoutesService.findRoutesFromTo(
-      origen.lng,
-      origen.lat,
-      lugar.lng,
-      lugar.lat,
-      300,
+      origen.lng, origen.lat, lugar.lng, lugar.lat, 300,
     );
 
     if (!rutas || rutas.length === 0) {

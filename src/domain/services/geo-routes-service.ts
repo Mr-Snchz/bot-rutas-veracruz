@@ -45,6 +45,8 @@ export interface ParadaConSentido {
   referencia: string | null;
   sentido: string;
   distancia_metros: number;
+  lng: number;
+  lat: number;
 }
 
 @Injectable()
@@ -130,7 +132,9 @@ export class GeoRoutesService {
   ): Promise<ParadaConSentido[]> {
     return this.entityManager.query(
       `SELECT DISTINCT p.id, p.nombre, p.referencia, t.sentido,
-              ST_Distance(p.ubicacion, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distancia_metros
+              ST_Distance(p.ubicacion, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distancia_metros,
+              ST_X(p.ubicacion::geometry) AS lng,
+              ST_Y(p.ubicacion::geometry) AS lat
        FROM trayectos t
        JOIN trayecto_paradas tp ON tp.trayecto_id = t.id
        JOIN paradas p ON p.id = tp.parada_id

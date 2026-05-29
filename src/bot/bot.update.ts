@@ -163,4 +163,8 @@ export class TelegramAdapter implements IMessenger {
   async sendMessage(chatId: string, text: string): Promise<void> {
     await this.bot.telegram.sendMessage(chatId, text, { parse_mode: 'Markdown' });
   }
+
+  async sendLocation(chatId: string, lat: number, lng: number): Promise<void> {
+    await this.bot.telegram.sendLocation(chatId, lat, lng);
+  }
 }
