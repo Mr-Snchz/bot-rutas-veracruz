@@ -18,6 +18,8 @@ import { GeoRoutesService } from './domain/services/geo-routes-service';
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({
         token: configService.getOrThrow<string>('TELEGRAM_TOKEN'),
+        // Sin polling: en Vercel el bot recibe mensajes por webhook (ver main.ts)
+        launchOptions: false,
       }),
       inject: [ConfigService],
     }),
