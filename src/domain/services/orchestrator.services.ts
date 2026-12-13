@@ -1,5 +1,5 @@
 import { Injectable, Inject } from '@nestjs/common';
-import type { IMessenger } from 'src/domain/interfaces/messenger.interface';
+import type { IMessenger } from '../interfaces/messenger.interface';
 import { GeoRoutesService, LugarFamoso, Parada, Autobus } from './geo-routes-service';
 
 @Injectable()

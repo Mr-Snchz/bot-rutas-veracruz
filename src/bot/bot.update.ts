@@ -1,9 +1,9 @@
 import { Update, Start, Help, On, Hears, Ctx, InjectBot } from 'nestjs-telegraf';
 import { Context, Telegraf } from 'telegraf';
 import { Inject, forwardRef } from '@nestjs/common';
-import { OrchestratorService } from 'src/domain/services/orchestrator.services';
-import { LugarFamoso } from 'src/domain/services/geo-routes-service';
-import { IMessenger } from 'src/domain/interfaces/messenger.interface';
+import { OrchestratorService } from '../domain/services/orchestrator.services';
+import { LugarFamoso } from '../domain/services/geo-routes-service';
+import { IMessenger } from '../domain/interfaces/messenger.interface';
 
 @Update()
 export class TelegramAdapter implements IMessenger {
